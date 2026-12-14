@@ -1,0 +1,627 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Прорахунок натяжної стелі</title>
+<style>
+* { box-sizing: border-box; }
+body { margin: 0; font-family: system-ui, sans-serif; background: #f0f3f8; color: #222; }
+main { max-width: 640px; margin: 0 auto; padding: 12px; }
+h2 { margin: 6px 0 10px; font-size: 22px; }
+canvas { width: 100%; height: 340px; display: block; background: #fff; border-radius: 12px; touch-action: none; }
+#status { font-size: 14px; background: #e4ecfb; padding: 8px; border-radius: 8px; margin: 8px 0; min-height: 20px; }
+fieldset { background: #fff; border: 1px solid #ddd; border-radius: 10px; margin: 0 0 12px; padding: 10px; }
+legend { font-weight: 600; padding: 0 4px; }
+label { display: block; font-size: 14px; margin: 6px 0; }
+input, select, textarea { width: 100%; padding: 9px; font-size: 16px; border: 1px solid #ccc; border-radius: 8px; margin-top: 3px; font-family: inherit; }
+.hint { font-size: 13px; color: #666; }
+.err { color: #c00; font-size: 14px; min-height: 18px; }
+.row { display: flex; gap: 8px; }
+.row > * { flex: 1; }
+.modes { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+.modes button { flex: 1 1 28%; font-size: 14px; padding: 10px 4px; background: #e4ecfb; color: #1a3d8f; }
+.modes button.on { background: #2a6df4; color: #fff; }
+button { width: 100%; padding: 11px; font-size: 15px; border: 0; border-radius: 8px; background: #2a6df4; color: #fff; margin: 4px 0; cursor: pointer; }
+button.sec { background: #e4ecfb; color: #1a3d8f; }
+table { width: 100%; border-collapse: collapse; font-size: 14px; }
+td { padding: 5px 0; border-bottom: 1px solid #eee; }
+td.r { text-align: right; white-space: nowrap; }
+#total { font-weight: 700; margin-top: 8px; font-size: 16px; }
+</style>
+</head>
+<body>
+<main>
+  <h2>Прорахунок натяжної стелі</h2>
+  <canvas id="plan"></canvas>
+  <div id="status"></div>
+
+  <div class="modes">
+    <button data-mode="room">Контур</button>
+    <button data-mode="move">Перемістити</button>
+    <button data-mode="spot" class="on">Точка</button>
+    <button data-mode="line">Лінія</button>
+    <button data-mode="track">Трек</button>
+    <button data-mode="erase">Видалити</button>
+  </div>
+
+  <fieldset>
+    <legend>Стіни кімнати (метри)</legend>
+    <label>Один рядок на стіну: довжина, м і кут повороту в кінці стіни
+      <textarea id="walls" rows="6"></textarea>
+    </label>
+    <div class="hint">
+      Кут 90 - поворот праворуч, -90 - ліворуч (дивлячись на план). Для прямокутника достатньо рядків з довжиною і кутом 90, останній рядок - лише довжина.
+      Приклад Г-подібної кімнати:<br>
+      5 90<br>2 90<br>2 -90<br>2 90<br>3 90<br>4
+    </div>
+    <div id="err" class="err"></div>
+    <div class="row">
+      <button class="sec" id="undoPt">Видалити останню точку</button>
+      <button class="sec" id="clearPt">Очистити контур</button>
+    </div>
+    <div class="hint">Режим «Контур» дозволяє клацати по кутах, а «Перемістити» - тягнути кути. Після цього стіни в полі оновлюються самі.</div>
+  </fieldset>
+
+  <fieldset>
+    <legend>Розміщення</legend>
+    <label>Симетрія
+      <select id="mirror">
+        <option value="none">Немає</option>
+        <option value="x">Дзеркально ліво-право</option>
+        <option value="z">Дзеркально верх-низ</option>
+        <option value="xz">Обидві осі</option>
+      </select>
+    </label>
+    <label>Лампочок на новому треку, шт
+      <input id="bulbs" type="number" inputmode="numeric" value="4" min="0">
+    </label>
+    <div class="row">
+      <button class="sec" id="undo">Скасувати останній елемент</button>
+      <button class="sec" id="clear">Очистити елементи</button>
+    </div>
+  </fieldset>
+
+  <fieldset>
+    <legend>Симетрична сітка точкових світильників</legend>
+    <div class="row">
+      <label>Рядів<input id="gr" type="number" inputmode="numeric" value="2" min="1"></label>
+      <label>Колонок<input id="gc" type="number" inputmode="numeric" value="3" min="1"></label>
+    </div>
+    <button class="sec" id="grid">Розставити сітку</button>
+    <div class="hint">Сітка центрується відносно кімнати і замінює всі точкові світильники.</div>
+  </fieldset>
+
+  <fieldset>
+    <legend>Кошторис, €</legend>
+    <table><tbody id="rows"></tbody></table>
+    <div id="total"></div>
+  </fieldset>
+
+  <button id="share">Поділитися кошторисом з клієнтом</button>
+</main>
+
+<script>
+/* ---------- ЦІНИ (євро) ---------- */
+const C = {
+  canvas: 40,      // полотно, €/м²
+  install: 0,      // монтаж, €/м² (ціну не вказано)
+  profile: 12.5,   // профіль, €/м периметра
+  spot: 50,        // точковий світильник, €/шт
+  lineM: 90,       // світлова лінія, €/м
+  trackM: 50,      // трек, €/м
+  bulb: 27,        // лампочка в треку, €/шт
+  markup: 0.15     // націнка 15%
+};
+
+const MAX_PTS = 25, SNAP = 0.05, GRAB = 0.5, GAP_OK = 0.05;
+const DEF = '5 90\n4 90\n5 90\n4';
+const HINT = {
+  room: 'Клацайте по кутах кімнати в порядку обходу (до 25 точок)',
+  move: 'Тягніть синю точку кута, щоб змінити контур',
+  spot: 'Клацніть на план, щоб поставити точковий світильник',
+  line: 'Клацніть першу і другу точку світлової лінії',
+  track: 'Клацніть початок і кінець треку. Лампочки розставляться рівномірно',
+  erase: 'Клацніть на елемент, щоб видалити його разом із симетричною парою'
+};
+
+const $ = id => document.getElementById(id);
+const cv = $('plan'), ctx = cv.getContext('2d');
+
+let poly = [];        // контур [{x, z}] у метрах
+let els = [];         // елементи; дзеркальні копії мають однаковий id
+let nextId = 1;
+let mode = 'spot';
+let pending = null;   // перша точка лінії або треку
+let drag = -1;        // індекс точки, яку тягнемо
+let tf = null;        // перетворення метри <-> пікселі
+
+const dist = (ax, az, bx, bz) => Math.hypot(ax - bx, az - bz);
+const snap = v => Math.round(v / SNAP) * SNAP;
+const fmt = n => n.toLocaleString('uk-UA', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' €';
+const num = (id, def = 0) => {
+  const v = parseFloat(($(id).value || '').replace(',', '.'));
+  return isNaN(v) ? def : Math.max(0, v);
+};
+const setStatus = t => { $('status').textContent = t; };
+const segLen = e => dist(e.x1, e.z1, e.x2, e.z2);
+const rnd1 = v => (Math.round(v * 10) / 10).toString();
+
+/* ---------- стіни -> координати ---------- */
+// Кожен рядок: довжина (м) і кут повороту в кінці стіни (за замовчуванням 90)
+function parseWalls(text) {
+  const rows = text.split('\n').map(s => s.trim()).filter(Boolean);
+  if (rows.length < 3) throw new Error('Потрібно щонайменше 3 стіни');
+  if (rows.length > MAX_PTS) throw new Error(`Максимум ${MAX_PTS} стін, зараз ${rows.length}`);
+
+  const walls = rows.map((r, i) => {
+    const t = r.replace(/,/g, '.').split(/[\s;]+/);
+    const L = parseFloat(t[0]);
+    if (isNaN(L) || L <= 0) throw new Error(`Стіна ${i + 1}: довжина має бути більше 0`);
+    const T = t.length > 1 ? parseFloat(t[1]) : 90;
+    if (isNaN(T)) throw new Error(`Стіна ${i + 1}: некоректний кут`);
+    return { L, T };
+  });
+
+  // ідемо від (0, 0) вздовж осі X, поворот праворуч = +кут
+  const pts = [{ x: 0, z: 0 }];
+  let h = 0;
+  for (const w of walls) {
+    const p = pts[pts.length - 1];
+    const rad = h * Math.PI / 180;
+    pts.push({ x: p.x + w.L * Math.cos(rad), z: p.z + w.L * Math.sin(rad) });
+    h += w.T;
+  }
+  const gap = dist(pts[pts.length - 1].x, pts[pts.length - 1].z, 0, 0);
+  return { poly: pts.slice(0, walls.length), gap };
+}
+
+// Коли контур міняється кліками, переписуємо поле стін у метрах
+function syncWalls() {
+  const n = poly.length;
+  if (!n) { $('walls').value = ''; return; }
+  const lines = [];
+  for (let i = 0; i < n; i++) {
+    const a = poly[i], b = poly[(i + 1) % n], c = poly[(i + 2) % n];
+    const L = dist(a.x, a.z, b.x, b.z).toFixed(2);
+    if (i === n - 1) { lines.push(L); break; }
+    const h1 = Math.atan2(b.z - a.z, b.x - a.x);
+    const h2 = Math.atan2(c.z - b.z, c.x - b.x);
+    let T = (h2 - h1) * 180 / Math.PI;
+    while (T > 180) T -= 360;
+    while (T <= -180) T += 360;
+    lines.push(`${L} ${rnd1(T)}`);
+  }
+  $('walls').value = lines.join('\n');
+}
+
+/* ---------- геометрія ---------- */
+function area(p) {
+  let s = 0;
+  for (let i = 0; i < p.length; i++) {
+    const a = p[i], b = p[(i + 1) % p.length];
+    s += a.x * b.z - b.x * a.z;
+  }
+  return Math.abs(s) / 2;
+}
+
+function perimeter(p) {
+  let s = 0;
+  for (let i = 0; i < p.length; i++) {
+    const a = p[i], b = p[(i + 1) % p.length];
+    s += dist(a.x, a.z, b.x, b.z);
+  }
+  return s;
+}
+
+function inside(p, x, z) {
+  if (p.length < 3) return false;
+  let c = false;
+  for (let i = 0, j = p.length - 1; i < p.length; j = i++) {
+    const a = p[i], b = p[j];
+    if ((a.z > z) !== (b.z > z) && x < (b.x - a.x) * (z - a.z) / (b.z - a.z) + a.x) c = !c;
+  }
+  return c;
+}
+
+function bbox(p) {
+  if (!p.length) return { minX: 0, maxX: 5, minZ: 0, maxZ: 4 };
+  const xs = p.map(q => q.x), zs = p.map(q => q.z);
+  return { minX: Math.min(...xs), maxX: Math.max(...xs), minZ: Math.min(...zs), maxZ: Math.max(...zs) };
+}
+
+function segDist(px, pz, x1, z1, x2, z2) {
+  const dx = x2 - x1, dz = z2 - z1, L2 = dx * dx + dz * dz;
+  let t = L2 ? ((px - x1) * dx + (pz - z1) * dz) / L2 : 0;
+  t = Math.max(0, Math.min(1, t));
+  return Math.hypot(px - (x1 + t * dx), pz - (z1 + t * dz));
+}
+
+/* ---------- масштаб плану ---------- */
+function makeTf() {
+  const w = cv.clientWidth, h = cv.clientHeight;
+  const b = bbox(poly);
+  const bw = Math.max(b.maxX - b.minX, 0.5), bh = Math.max(b.maxZ - b.minZ, 0.5);
+  const pad = 30;
+  const s = Math.min((w - 2 * pad) / bw, (h - 2 * pad) / bh);
+  const ox = (w - bw * s) / 2, oz = (h - bh * s) / 2;
+  return {
+    w, h,
+    toS: (x, z) => ({ x: ox + (x - b.minX) * s, y: oz + (z - b.minZ) * s }),
+    toW: (X, Y) => ({ x: (X - ox) / s + b.minX, z: (Y - oz) / s + b.minZ })
+  };
+}
+
+function worldOf(ev) {
+  const r = cv.getBoundingClientRect();
+  return tf.toW(ev.clientX - r.left, ev.clientY - r.top);
+}
+
+/* ---------- симетрія ---------- */
+function transforms(axis) {
+  const b = bbox(poly);
+  const cx = (b.minX + b.maxX) / 2, cz = (b.minZ + b.maxZ) / 2;
+  const list = [p => p];
+  if (axis === 'x' || axis === 'xz') list.push(p => ({ x: 2 * cx - p.x, z: p.z }));
+  if (axis === 'z' || axis === 'xz') list.push(p => ({ x: p.x, z: 2 * cz - p.z }));
+  if (axis === 'xz') list.push(p => ({ x: 2 * cx - p.x, z: 2 * cz - p.z }));
+  return list;
+}
+
+function addItem(d) {
+  const id = nextId++;
+  const seen = new Set();
+  for (const t of transforms($('mirror').value)) {
+    const e = { id, k: d.k, bulbs: d.bulbs || 0 };
+    if (d.k === 'spot') {
+      const p = t({ x: d.x, z: d.z });
+      e.x = p.x; e.z = p.z;
+    } else {
+      const a = t({ x: d.x1, z: d.z1 });
+      const b = t({ x: d.x2, z: d.z2 });
+      e.x1 = a.x; e.z1 = a.z; e.x2 = b.x; e.z2 = b.z;
+    }
+    const pts = d.k === 'spot' ? [{ x: e.x, z: e.z }] : [{ x: e.x1, z: e.z1 }, { x: e.x2, z: e.z2 }];
+    if (!pts.every(p => inside(poly, p.x, p.z))) continue;
+    const key = [e.x, e.z, e.x1, e.z1, e.x2, e.z2].map(v => (v === undefined ? '' : v.toFixed(3))).join('|');
+    if (seen.has(key)) continue;
+    seen.add(key);
+    els.push(e);
+  }
+}
+
+/* ---------- малювання ---------- */
+function drawSeg(x1, z1, x2, z2, color, width) {
+  const a = tf.toS(x1, z1), b = tf.toS(x2, z2);
+  ctx.beginPath();
+  ctx.moveTo(a.x, a.y);
+  ctx.lineTo(b.x, b.y);
+  ctx.strokeStyle = color;
+  ctx.lineWidth = width;
+  ctx.lineCap = 'round';
+  ctx.stroke();
+}
+
+function dot(x, y, r, fill) {
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, Math.PI * 2);
+  ctx.fillStyle = fill;
+  ctx.fill();
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = '#999';
+  ctx.stroke();
+}
+
+function draw() {
+  const dpr = window.devicePixelRatio || 1;
+  cv.width = cv.clientWidth * dpr;
+  cv.height = cv.clientHeight * dpr;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  tf = makeTf();
+  ctx.clearRect(0, 0, tf.w, tf.h);
+
+  // контур кімнати
+  if (poly.length >= 2) {
+    ctx.beginPath();
+    poly.forEach((p, i) => {
+      const s = tf.toS(p.x, p.z);
+      if (i === 0) ctx.moveTo(s.x, s.y); else ctx.lineTo(s.x, s.y);
+    });
+    if (poly.length >= 3) {
+      ctx.closePath();
+      ctx.fillStyle = '#f3f6fb';
+      ctx.fill();
+    }
+    ctx.strokeStyle = '#2a6df4';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+  }
+
+  // підписи довжин стін
+  if (poly.length >= 3) {
+    ctx.font = '12px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    poly.forEach((p, i) => {
+      const q = poly[(i + 1) % poly.length];
+      const m = tf.toS((p.x + q.x) / 2, (p.z + q.z) / 2);
+      const txt = dist(p.x, p.z, q.x, q.z).toFixed(2) + ' м';
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = '#fff';
+      ctx.strokeText(txt, m.x, m.y);
+      ctx.fillStyle = '#333';
+      ctx.fillText(txt, m.x, m.y);
+    });
+  }
+
+  // кути контуру
+  for (const p of poly) {
+    const s = tf.toS(p.x, p.z);
+    dot(s.x, s.y, 5, '#2a6df4');
+  }
+
+  // світлові лінії
+  for (const e of els) if (e.k === 'line') drawSeg(e.x1, e.z1, e.x2, e.z2, '#ffc83d', 5);
+
+  // треки з лампочками
+  for (const e of els) {
+    if (e.k !== 'track') continue;
+    drawSeg(e.x1, e.z1, e.x2, e.z2, '#333', 3);
+    for (let k = 1; k <= e.bulbs; k++) {
+      const t = k / (e.bulbs + 1);
+      const s = tf.toS(e.x1 + (e.x2 - e.x1) * t, e.z1 + (e.z2 - e.z1) * t);
+      dot(s.x, s.y, 6, '#ffe066');
+    }
+  }
+
+  // точкові світильники
+  for (const e of els) {
+    if (e.k !== 'spot') continue;
+    const s = tf.toS(e.x, e.z);
+    dot(s.x, s.y, 7, '#fff8d6');
+  }
+
+  // перша точка лінії або треку
+  if (pending) {
+    const s = tf.toS(pending.x, pending.z);
+    dot(s.x, s.y, 6, '#ff5050');
+  }
+}
+
+/* ---------- кошторис ---------- */
+function estimate() {
+  if (poly.length < 3) return { items: [], area: 0, perim: 0, total: 0 };
+  const A = area(poly), L = perimeter(poly);
+  const items = [
+    [`Полотно, ${A.toFixed(2)} м²`, A * C.canvas],
+    [`Профіль по периметру, ${L.toFixed(2)} м`, L * C.profile]
+  ];
+  if (C.install) items.push([`Монтаж, ${A.toFixed(2)} м²`, A * C.install]);
+
+  const spots = els.filter(e => e.k === 'spot').length;
+  if (spots) items.push([`Точкові світильники, ${spots} шт`, spots * C.spot]);
+
+  const lines = els.filter(e => e.k === 'line');
+  if (lines.length) {
+    const len = lines.reduce((s, e) => s + segLen(e), 0);
+    items.push([`Світлові лінії, ${len.toFixed(2)} м`, len * C.lineM]);
+  }
+
+  const tracks = els.filter(e => e.k === 'track');
+  if (tracks.length) {
+    const len = tracks.reduce((s, e) => s + segLen(e), 0);
+    items.push([`Трек, ${len.toFixed(2)} м`, len * C.trackM]);
+    const bulbs = tracks.reduce((s, e) => s + e.bulbs, 0);
+    if (bulbs) items.push([`Лампочки в треку, ${bulbs} шт`, bulbs * C.bulb]);
+  }
+
+  const sub = items.reduce((s, [, v]) => s + v, 0);
+  return { items, area: A, perim: L, total: sub * (1 + C.markup) };
+}
+
+function renderTable() {
+  const est = estimate();
+  $('rows').innerHTML = est.items
+    .map(([n, v]) => `<tr><td>${n}</td><td class="r">${fmt(v)}</td></tr>`).join('');
+  $('total').textContent = `Разом з націнкою ${Math.round(C.markup * 100)}%: ${fmt(est.total)}`;
+}
+
+/* ---------- оновлення ---------- */
+function refresh() {
+  renderTable();
+  draw();
+}
+
+// Викликається, коли користувач редагує поле стін вручну
+function update() {
+  try {
+    const r = parseWalls($('walls').value);
+    poly = r.poly;
+    $('err').textContent = r.gap > GAP_OK
+      ? `Стіни не замикаються: зсув ${r.gap.toFixed(2)} м. Перевірте довжини і кути`
+      : '';
+  } catch (e) {
+    $('err').textContent = e.message;   // лишаємо попередній контур
+  }
+  refresh();
+}
+
+/* ---------- режими ---------- */
+document.querySelectorAll('[data-mode]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    mode = btn.dataset.mode;
+    pending = null;
+    document.querySelectorAll('[data-mode]').forEach(b => b.classList.toggle('on', b === btn));
+    setStatus(HINT[mode]);
+    draw();
+  });
+});
+
+/* ---------- клік по плану ---------- */
+cv.addEventListener('click', ev => {
+  if (!tf || mode === 'move') return;
+  const w = worldOf(ev);
+  const p = { x: snap(w.x), z: snap(w.z) };
+
+  if (mode === 'room') {
+    if (poly.length >= MAX_PTS) { setStatus(`Максимум ${MAX_PTS} точок`); return; }
+    poly.push(p);
+    syncWalls();
+    setStatus(`Точок контуру: ${poly.length}`);
+    refresh();
+    return;
+  }
+
+  if (mode === 'erase') {
+    eraseAt(w);
+  } else if (!inside(poly, p.x, p.z)) {
+    setStatus('Ця точка поза кімнатою');
+    return;
+  } else if (mode === 'spot') {
+    addItem({ k: 'spot', x: p.x, z: p.z });
+    setStatus('Світильник додано');
+  } else {
+    if (!pending) {
+      pending = p;
+      setStatus('Клацніть другу точку');
+    } else {
+      if (dist(pending.x, pending.z, p.x, p.z) < SNAP) { setStatus('Точки збігаються, оберіть іншу'); return; }
+      addItem({
+        k: mode, x1: pending.x, z1: pending.z, x2: p.x, z2: p.z,
+        bulbs: mode === 'track' ? Math.round(num('bulbs')) : 0
+      });
+      pending = null;
+      setStatus(mode === 'track' ? 'Трек додано' : 'Лінію додано');
+    }
+  }
+  refresh();
+});
+
+/* ---------- перетягування кутів ---------- */
+cv.addEventListener('pointerdown', ev => {
+  if (!tf || mode !== 'move' || poly.length < 3) return;
+  const w = worldOf(ev);
+  let best = -1, bd = Infinity;
+  poly.forEach((p, i) => {
+    const d = dist(w.x, w.z, p.x, p.z);
+    if (d < bd) { bd = d; best = i; }
+  });
+  if (bd <= GRAB) {
+    drag = best;
+    cv.setPointerCapture(ev.pointerId);
+    setStatus('Тягніть точку');
+  }
+});
+
+cv.addEventListener('pointermove', ev => {
+  if (drag < 0 || !tf) return;
+  const w = worldOf(ev);
+  poly[drag] = { x: snap(w.x), z: snap(w.z) };
+  syncWalls();
+  refresh();
+});
+
+cv.addEventListener('pointerup', () => {
+  if (drag >= 0) setStatus('Точку переставлено');
+  drag = -1;
+});
+cv.addEventListener('pointercancel', () => { drag = -1; });
+
+/* ---------- видалення елементів ---------- */
+function eraseAt(w) {
+  let best = null, bd = Infinity;
+  for (const e of els) {
+    const d = e.k === 'spot' ? dist(w.x, w.z, e.x, e.z) : segDist(w.x, w.z, e.x1, e.z1, e.x2, e.z2);
+    if (d < bd) { bd = d; best = e; }
+  }
+  if (best && bd <= 0.3) {
+    els = els.filter(e => e.id !== best.id);
+    setStatus('Видалено разом із симетричною парою');
+  } else {
+    setStatus('Поблизу нічого немає');
+  }
+}
+
+/* ---------- кнопки ---------- */
+$('undoPt').addEventListener('click', () => {
+  if (!poly.length) return;
+  poly.pop();
+  syncWalls();
+  setStatus(`Точок контуру: ${poly.length}`);
+  refresh();
+});
+
+$('clearPt').addEventListener('click', () => {
+  poly = [];
+  syncWalls();
+  setStatus('Контур очищено. Введіть стіни або клацайте у режимі «Контур»');
+  refresh();
+});
+
+$('grid').addEventListener('click', () => {
+  if (poly.length < 3) { setStatus('Спочатку задайте контур кімнати'); return; }
+  const cols = Math.max(1, Math.round(num('gc', 1)));
+  const rows = Math.max(1, Math.round(num('gr', 1)));
+  const b = bbox(poly);
+  const cw = (b.maxX - b.minX) / cols, rh = (b.maxZ - b.minZ) / rows;
+  els = els.filter(e => e.k !== 'spot');
+  let n = 0;
+  for (let i = 0; i < cols; i++) {
+    for (let j = 0; j < rows; j++) {
+      const x = b.minX + (i + 0.5) * cw;
+      const z = b.minZ + (j + 0.5) * rh;
+      if (inside(poly, x, z)) { els.push({ id: nextId++, k: 'spot', x, z, bulbs: 0 }); n++; }
+    }
+  }
+  setStatus(`Розставлено світильників: ${n}`);
+  refresh();
+});
+
+$('undo').addEventListener('click', () => {
+  pending = null;
+  if (!els.length) return;
+  const last = Math.max(...els.map(e => e.id));
+  els = els.filter(e => e.id !== last);
+  setStatus('Останній елемент скасовано');
+  refresh();
+});
+
+$('clear').addEventListener('click', () => {
+  els = []; pending = null;
+  setStatus('Елементи видалено');
+  refresh();
+});
+
+$('share').addEventListener('click', async () => {
+  const est = estimate();
+  if (!est.items.length) { alert('Спочатку задайте контур кімнати'); return; }
+  const text = [
+    'Кошторис натяжної стелі',
+    `Площа ${est.area.toFixed(2)} м², периметр ${est.perim.toFixed(2)} м`,
+    ...est.items.map(([n, v]) => `• ${n} — ${fmt(v)}`),
+    `Разом: ${fmt(est.total)}`
+  ].join('\n');
+  if (navigator.share) {
+    try { await navigator.share({ title: 'Кошторис', text }); return; } catch (e) { /* скасовано */ }
+  }
+  try {
+    await navigator.clipboard.writeText(text);
+    alert('Кошторис скопійовано в буфер обміну');
+  } catch {
+    alert(text);
+  }
+});
+
+window.addEventListener('resize', refresh);
+window.addEventListener('error', e => setStatus('Помилка: ' + e.message));
+
+/* ---------- старт ---------- */
+$('walls').value = DEF;
+$('walls').addEventListener('input', update);
+$('mirror').addEventListener('change', refresh);
+$('bulbs').addEventListener('input', refresh);
+update();
+setStatus(HINT.spot);
+</script>
+</body>
+</html>
